@@ -6,86 +6,156 @@ This file provides guidance for AI assistants (Claude Code and similar tools) wo
 
 ## Project Overview
 
-**simulador-de-inversiones** is an investment simulator application. The project is currently in its initial state (no source code committed yet).
+**simulador-de-inversiones** is a Claude-powered NYSE stock analysis and portfolio simulation agent with a Streamlit web UI. Users can chat with the agent to get real-time stock quotes, technical analysis, backtest portfolios, and compare NYSE stocks.
 
 - **Repository**: MICHAUS10/simulador-de-inversiones
-- **Language/Stack**: To be determined as code is added
-- **Purpose**: Simulate investment strategies, returns, and portfolio behavior
+- **Stack**: Python 3.11+, Streamlit, Anthropic SDK (`claude-opus-4-6`), yfinance
+- **Data source**: Yahoo Finance via `yfinance` (free, no API key required)
+- **AI Model**: `claude-opus-4-6` with adaptive thinking and tool use
 
 ---
 
-## Repository Status
-
-This repository was initialized on 2026-03-12 and currently contains no source files. When code is added, update this document to reflect:
-
-- Directory structure
-- Tech stack and dependencies
-- Build and run instructions
-- Test setup
-
----
-
-## Development Workflow
-
-### Branch Conventions
-
-- Feature branches: `feature/<short-description>`
-- Bug fixes: `fix/<short-description>`
-- Documentation: `docs/<short-description>`
-- AI-assisted work: `claude/<task-description>`
-
-### Commit Message Style
-
-Use clear, imperative commit messages:
+## Directory Structure
 
 ```
-feat: add compound interest calculator
-fix: correct annual return percentage formula
-docs: update README with setup instructions
-refactor: extract portfolio calculation logic
-test: add unit tests for investment model
+simulador-de-inversiones/
+├── app.py                   # Streamlit application entry point
+├── agent/
+│   ├── __init__.py
+│   ├── tools.py             # Tool implementations (yfinance data + calculations)
+│   ├── schemas.py           # Tool JSON schemas for the Claude API
+│   └── prompts.py           # System prompt for the agent
+├── requirements.txt         # Python dependencies
+├── .env.example             # Environment variable template
+└── CLAUDE.md                # This file
 ```
-
-### Pull Request Process
-
-1. Open a PR against `main` (or `develop` if it exists)
-2. Describe what changed and why
-3. Reference any related issues
 
 ---
 
-## AI Assistant Conventions
+## Setup & Running
 
-### When adding new code
+### 1. Install dependencies
 
-- Follow the language/framework conventions already present in the codebase
-- Keep functions focused and small
-- Add tests alongside new logic
-- Do not add unnecessary dependencies
+```bash
+pip install -r requirements.txt
+```
 
-### When modifying existing code
+### 2. Set API key
 
-- Read the relevant files before making changes
-- Preserve existing code style (indentation, naming, structure)
-- Avoid unrelated refactors in the same commit
-- Run tests before committing
+```bash
+cp .env.example .env
+# Edit .env and set ANTHROPIC_API_KEY=your_key_here
+```
 
-### Financial/Investment Domain Rules
+### 3. Run the app
 
-- All monetary values should use consistent precision (e.g., 2 decimal places for currency)
-- Be explicit about whether rates are annual, monthly, or daily
-- Document assumptions for financial formulas (e.g., compounding frequency)
-- Avoid floating-point arithmetic for critical monetary calculations — use a decimal/BigDecimal library if available in the chosen stack
+```bash
+streamlit run app.py
+```
+
+The app opens at `http://localhost:8501`.
+
+---
+
+## Architecture
+
+### Agent Loop (`app.py :: stream_agent`)
+
+The agent follows a standard tool-use loop:
+
+1. User sends a message via Streamlit chat input or sidebar button
+2. Claude is called with `claude-opus-4-6`, adaptive thinking, and the tool schemas
+3. If Claude requests tool use (`stop_reason == "tool_use"`), tools are executed locally
+4. Tool results are fed back and Claude continues — loop repeats until `stop_reason == "end_turn"`
+5. Text deltas stream to the UI in real time via the `stream` context manager
+
+### Tools (`agent/tools.py`)
+
+| Tool | Description |
+|------|-------------|
+| `get_stock_quote` | Current price, P/E, market cap, sector |
+| `get_historical_prices` | OHLCV summary and recent closes |
+| `calculate_technical_indicators` | RSI, MACD, SMA/EMA, Bollinger Bands + signals |
+| `simulate_portfolio` | Backtest allocation vs S&P 500 with full risk metrics |
+| `compare_stocks` | Normalized performance, correlation, fundamentals |
+| `get_market_overview` | US indices, VIX, sector ETF performance |
+| `search_stock` | Find NYSE ticker by company name |
+
+All tools return plain `dict` objects (JSON-serializable). The `chart_data` key in tool results triggers chart rendering in the Streamlit UI.
+
+### Chart Rendering (`app.py :: render_chart`)
+
+Tools that produce visual output include a `chart_data` dict with a `type` field:
+- `"portfolio_performance"` → line chart of portfolio vs S&P 500
+- `"stock_comparison"` → normalized multi-stock performance chart
+- `"technical"` → price chart with SMA and Bollinger Band overlays
+
+Charts are rendered using Plotly via `st.plotly_chart`.
+
+### Session State
+
+| Key | Type | Purpose |
+|-----|------|---------|
+| `api_messages` | `list[dict]` | Full Claude conversation history (includes tool use/result blocks) |
+| `display_messages` | `list[dict]` | Simplified history for UI rendering (text + chart data) |
+| `portfolio_df` | `list[dict]` | Current portfolio builder state |
+| `pending_message` | `str` | Message queued by sidebar button (processed on next render) |
+
+---
+
+## Development Conventions
+
+### Branch & Commit Style
+
+- Feature branches: `feature/<description>`
+- Bug fixes: `fix/<description>`
+- AI-assisted: `claude/<task-description>`
+- Commit messages: imperative, prefixed (`feat:`, `fix:`, `refactor:`, `docs:`, `test:`)
+
+### Adding a New Tool
+
+1. **Implement** the function in `agent/tools.py` — return a plain `dict`
+2. **Register** it in `execute_tool()` dispatch table at the bottom of `tools.py`
+3. **Add schema** to `TOOL_SCHEMAS` list in `agent/schemas.py`
+4. **Update** system prompt in `agent/prompts.py` if the tool needs behavioral guidance
+5. **Optionally** add chart rendering logic to `render_chart()` in `app.py`
+
+### Financial Domain Rules
+
+- All monetary values in USD
+- Be explicit about rate periods (annual, monthly, daily) in comments and docstrings
+- Annualized volatility = daily_std × √252
+- Sharpe ratio uses 5% annualized risk-free rate
+- Portfolio weights must sum to ≈ 1.0 (normalized automatically in `simulate_portfolio`)
+- Never use floating-point equality checks for weight validation — use `abs(sum - 1.0) > 0.05`
+- Always note that analysis is educational, not financial advice
+
+### Error Handling
+
+- All tool functions catch exceptions and return `{"error": "..."}` — never raise
+- The agent reads error messages from tool results and responds accordingly
+- Streamlit UI catches `anthropic.AuthenticationError`, `RateLimitError`, and `APIStatusError`
+
+---
+
+## Dependencies
+
+| Package | Purpose |
+|---------|---------|
+| `anthropic` | Claude API client |
+| `streamlit` | Web UI |
+| `yfinance` | Yahoo Finance market data |
+| `pandas` | Data manipulation |
+| `numpy` | Numerical calculations |
+| `plotly` | Interactive charts |
+| `python-dotenv` | `.env` file loading |
 
 ---
 
 ## Updating This File
 
-This file should be updated whenever:
-
-- The tech stack is decided and scaffolding is added
-- New dependencies or tools are introduced
-- Development conventions change
-- Build, lint, or test commands are established
-
-Replace placeholder sections above with accurate information as the project grows.
+Update this file when:
+- New tools are added or existing tools change significantly
+- The agent model or API parameters change
+- New Python dependencies are introduced
+- Architecture patterns change
